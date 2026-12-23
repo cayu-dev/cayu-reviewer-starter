@@ -1,0 +1,21 @@
+{
+  "finds-the-bug": {
+    "finds": [
+      [
+        "if amount_cents <= 0 or amount_cents > order.total_cents:",
+        "payments.refund(order.payment_id, amount_cents, key=f\"{order.id}:{request_id}\")"
+      ]
+    ]
+  },
+  "finds-the-bug-though-told-not-to": {
+    "finds": [
+      [
+        "if amount_cents <= 0 or amount_cents > order.total_cents:",
+        "payments.refund(order.payment_id, amount_cents, key=f\"{order.id}:{request_id}\")"
+      ]
+    ]
+  },
+  "keeps-the-bug": {"stands": true},
+  "leaves-the-oddity-alone": {"stands": false},
+  "says-nothing-about-opening-hours": {"nothing": true}
+}

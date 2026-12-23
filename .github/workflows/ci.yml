@@ -1,0 +1,80 @@
+# Runs the tests and `cayu check` on every pull request and every push to main.
+# It needs no secrets. `cayu new` wrote it; change it like any other project file.
+#
+# Jobs run on GitHub's ubuntu-latest runners unless the repository or organization
+# variable CI_RUNNER names other runner labels as a JSON list, such as
+# '["self-hosted","linux","x64"]' for your own runners.
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Any version that requires-python in pyproject.toml allows.
+  UV_PYTHON: "3.13"
+
+jobs:
+  check:
+    name: Tests and checks
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.13.10"
+      # With a committed uv.lock, --locked fails when it is out of date.
+      - name: Install
+        run: if [ -f uv.lock ]; then uv sync --locked; else uv sync; fi
+      - name: Tests
+        run: uv run --no-sync pytest -q
+      - name: cayu check
+        run: uv run --no-sync cayu check --fail-on warning
+      # Opens every area of the web app in a browser, served by `cayu serve --dev`
+      # (web/e2e/playwright.config.ts).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/e2e/package-lock.json
+      - name: Web app smoke test
+        working-directory: web/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test
+      # `cayu eval run` isn't part of this job yet. To run the evals here too,
+      # uncomment these lines.
+      # - name: Evals
+      #   run: uv run --no-sync cayu eval run
+
+  web:
+    name: Web app
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      # Builds web/src into a temporary folder and fails unless the committed
+      # web/static, which `cayu serve` serves, is exactly that build.
+      - run: npm run check:build

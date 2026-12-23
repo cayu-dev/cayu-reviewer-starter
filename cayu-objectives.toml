@@ -1,0 +1,16 @@
+# What Compass on Cayu Cloud judges proposed changes by, named by
+# [tool.cayu.improvement] in pyproject.toml. Every field is explained by
+# `uv run --no-sync cayu guide evals-production#objectives-for-compass`.
+# Check it with `uv run --no-sync cayu objectives validate`.
+schema_version = 1
+
+# The share of decisions granted autonomy that a person still reviews (500 = 5%).
+sampled_review_rate_bps = 500
+
+# The suite in evals/agent.py whose results must not regress.
+[[correctness_floor]]
+suite_id = "review"
+
+# What a proposed change may edit. A person approves every change.
+[mutable_surfaces]
+body_paths = ["guidance.md", "prompts"]

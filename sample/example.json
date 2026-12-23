@@ -1,0 +1,66 @@
+{
+  "note": "No model was asked: the answers below were written by hand.",
+  "repository": "brackenfold/shop",
+  "number": 12,
+  "commit": "b11f58ae263cea39760592dac39fb260f99c77ea",
+  "title": "Let support refund part of an order",
+  "author": "robin-example",
+  "url": "https://github.com/brackenfold/shop/pull/12",
+  "skipped": null,
+  "problem": null,
+  "review": {
+    "commit": "b11f58ae263cea39760592dac39fb260f99c77ea",
+    "since": null,
+    "nothing_new": false,
+    "findings": [
+      {
+        "kind": "bug",
+        "path": "shop/orders.py",
+        "line": "R24",
+        "code": "    if amount_cents <= 0 or amount_cents > order.total_cents:",
+        "title": "An order can be refunded for more than it cost",
+        "why": "The check compares each refund with the order's total and ignores what was given back before. The payment provider doesn't know our orders and refunds what it is asked to.",
+        "how": "Refund 60.00 of a 100.00 order twice, from two forms. Both pass the check, and the customer gets 120.00 back.",
+        "side": "RIGHT",
+        "number": 24,
+        "near": [
+          "def refund_order(order: Order, amount_cents: int, request_id: str) -> None:",
+          "\"\"\"Give back part of the order, or all of it. An order can be refunded in several parts.\"\"\"",
+          "",
+          "raise ValueError(\"A refund is at least 1 cent and at most what the customer paid.\")"
+        ],
+        "reason": "refund_order never reads order.refunded_cents, payments.refund has no limit of its own, and each form has a new request_id."
+      }
+    ],
+    "dropped": [
+      {
+        "kind": "bug",
+        "path": "shop/orders.py",
+        "line": "R29",
+        "code": "        pass",
+        "title": "A failed refund is recorded as done",
+        "why": "The error from the payment provider is ignored, and the order is then marked as refunded.",
+        "how": "Make payments.refund raise AlreadyRefunded. The refund is recorded although the call failed.",
+        "side": "RIGHT",
+        "number": 29,
+        "near": [
+          "try:",
+          "payments.refund(order.payment_id, amount_cents, key=f\"{order.id}:{request_id}\")",
+          "except payments.AlreadyRefunded:",
+          "order.refunds[request_id] = amount_cents"
+        ],
+        "reason": "payments.refund raises AlreadyRefunded only when this same request was paid earlier, so recording it is right."
+      }
+    ],
+    "gaps": [],
+    "errors": [],
+    "counts_on": [],
+    "to_post": true,
+    "files": {
+      "shop/orders.py": "modified:5586619e25a215fde7fe58e7c6bd588109ddfa82",
+      "shop/support.py": "modified:c4370b3892efd34b5e2c9890853194bce7cbf594"
+    }
+  },
+  "not_asked": null,
+  "read_again": false
+}

@@ -1,0 +1,10 @@
+# The held-out split of evals.agent:build_eval, named by
+# [tool.cayu.improvement.held_out] in pyproject.toml. An improvement mission
+# searches on the development cases and accepts a change only on the sealed ones.
+# Every case of the eval that is not sealed here is a development case.
+sealed = ["finds-the-bug-though-told-not-to"]
+
+# How many times missions may score a change on the sealed cases, counted across
+# every mission on this eval. One mission needs 2: one for the Agent as it is and
+# one for a change, so 2 allows a single mission. Raise it to allow more.
+submission_limit = 2
