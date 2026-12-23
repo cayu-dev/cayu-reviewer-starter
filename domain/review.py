@@ -25,6 +25,10 @@ _GAP = "\u200b"
 #: What GitHub, or a bot reading GitHub, would act on: each is broken by a character that shows
 #: nothing.
 _ACTIVE = (
+    # &#64; is an @ again once it is shown, and so on. First, since the others look for the characters.
+    (re.compile(r"&(?=#?\w+;)"), "&" + _GAP),
+    # `plain_text` takes this out, which could join what stands on both sides of it.
+    (re.compile(r"--(?=>)"), "--" + _GAP),
     (re.compile(r"(?<=:)(?=//)"), _GAP),  # A link, or an image's address.
     (re.compile(r"\bwww(?=\.)", re.I), "www" + _GAP),
     (re.compile(r"(?<=\])(?=[(\[:])"), _GAP),
@@ -63,6 +67,7 @@ def inert(text: str) -> str:
     no image, leaves no reference on another issue and gives no bot a command. `plain_text`, on
     the whole comment, then takes out its mentions and hidden comments."""
 
+    text = "\n".join(text.splitlines())  # GitHub starts a new line at a lone \r too.
     for pattern, instead in _ACTIVE:
         text = pattern.sub(instead, text)
     return text

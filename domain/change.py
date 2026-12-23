@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from bisect import bisect_left
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
-from difflib import SequenceMatcher
 
 _HUNK = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
@@ -82,6 +83,45 @@ def parse_patch(patch: str) -> tuple[tuple[Line, ...], ...]:
     return tuple(tuple(hunk) for hunk in hunks)
 
 
+def _shared(old: list[str], new: list[str]) -> Iterator[tuple[int, int, int]]:
+    """The runs of lines two texts share: where each starts in the old and in the new one, and how long
+    it is. It goes by the lines each text has once, and by both ends, and follows what is the same around
+    them. A line it can't place counts as new, so it is reviewed again and never missed. Not `difflib`:
+    that takes minutes for some texts, and anyone can put one in a pull request."""
+
+    in_old, in_new = Counter(old), Counter(new)
+    once = {line: at for at, line in enumerate(old) if in_old[line] == in_new[line] == 1}
+    pairs = [(once[line], at) for at, line in enumerate(new) if line in once]
+    # Some may have moved. This keeps the most that are in the same order in both.
+    ends: list[int] = []
+    last: list[int] = []
+    before: list[int | None] = []
+    for index, (place, _) in enumerate(pairs):
+        length = bisect_left(ends, place)
+        before.append(last[length - 1] if length else None)
+        ends[length : length + 1] = [place]
+        last[length : length + 1] = [index]
+    kept = [(len(old), len(new))]
+    index = last[-1] if last else None
+    while index is not None:
+        kept.append(pairs[index])
+        index = before[index]
+    kept.append((-1, -1))
+    old_at = new_at = -1
+    for one, other in reversed(kept):
+        if one < old_at:
+            continue  # It is in the run before.
+        start, end = one, one + 1
+        apart = other - one
+        while start > old_at and start + apart > new_at and old[start - 1] == new[start + apart - 1]:
+            start -= 1
+        while end < len(old) and end + apart < len(new) and old[end] == new[end + apart]:
+            end += 1
+        start, end = max(start, 0), min(end, len(old))
+        yield start, start + apart, end - start
+        old_at, new_at = end, end + apart
+
+
 def changed_since(file: ChangedFile, before: str | None, now: str | None) -> ChangedFile:
     """`file` with only the hunks that changed between two contents of it: what the last review saw
     and what is there now, and which of their lines did. Text that came in with the base branch
@@ -93,17 +133,16 @@ def changed_since(file: ChangedFile, before: str | None, now: str | None) -> Cha
     added: set[int] = set()
     beside: set[int] = set()
     removed: set[str] = set()
-    for tag, old_start, old_end, start, end in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-        if tag == "equal":
-            continue
-        added |= set(range(start + 1, end + 1))
-        removed |= set(old[old_start:old_end])
-        # The push may have removed its own earlier line, which the diff no longer shows. What that
-        # broke is then on what stands in its place, new or not, or on the lines on both sides.
-        if tag == "delete":
-            beside |= {start, start + 1}
-        elif tag == "replace":
-            beside |= set(range(start + 1, end + 1))
+    old_start = start = 0
+    for old_end, end, length in _shared(old, new):
+        if old_start < old_end:
+            removed.update(old[old_start:old_end])
+            # The push may have removed its own earlier line, which the diff no longer shows. What that
+            # broke is then on what stands in its place, new or not, or on the lines on both sides.
+            beside.update(range(start + 1, end + 1) or (start, start + 1))
+        else:
+            added.update(range(start + 1, end + 1))
+        old_start, start = old_end + length, end + length
 
     def is_fresh(line: Line) -> bool:
         if line.side == "LEFT":
@@ -115,6 +154,13 @@ def changed_since(file: ChangedFile, before: str | None, now: str | None) -> Cha
     return replace(file, hunks=kept, fresh=fresh)
 
 
+def _on_one_line(text: str) -> str:
+    """A line of code as the model reads it. Git ends a line only at \\n, but a lone \\r in one, say,
+    also looks like the end of a line, and what follows it like a line of ours."""
+
+    return " ".join(text.splitlines())
+
+
 def render(files: Iterable[ChangedFile]) -> str:
     """The change as the model reads it. Every line of code comes after its label and mark, so no
     line of it can pass for a heading or for text of ours. After a push, a * marks what is new."""
@@ -123,7 +169,7 @@ def render(files: Iterable[ChangedFile]) -> str:
     for file in files:
         star = {line.label: "*" for line in file.lines if file.fresh is not None and file.is_fresh(line)}
         hunks = [
-            "\n".join(f"{line.label:>6}{star.get(line.label, ' ')}{line.mark} {line.text}" for line in hunk)
+            "\n".join(f"{line.label:>6}{star.get(line.label, ' ')}{line.mark} {_on_one_line(line.text)}" for line in hunk)
             for hunk in file.hunks
         ]
         parts.append(f"File {file.path!r} ({file.status})\n" + "\n   ...\n".join(hunks))
@@ -140,7 +186,8 @@ def locate(files: Iterable[ChangedFile], path: str, label: str, code: str) -> Li
         return None
     lines = file.lines
     labelled = next((line for line in lines if line.label == label.strip()), None)
-    same = [line for line in lines if code.strip() and line.text.strip() == code.strip()]
+    code = _on_one_line(code).strip()
+    same = [line for line in lines if code and _on_one_line(line.text).strip() == code]
     if labelled not in same and same:
         side = "LEFT" if label.strip()[:1].upper() == "L" else "RIGHT"
         wanted = int(label.strip()[1:]) if label.strip()[1:].isdecimal() else 0

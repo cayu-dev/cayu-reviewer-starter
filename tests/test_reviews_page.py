@@ -251,6 +251,25 @@ def test_a_review_that_will_not_be_asked_again_says_so(github, monkeypatch):
     assert says(status=status.PENDING_APPROVAL) == "pending_approval"
 
 
+@pytest.mark.parametrize(("status", "stands"), [(422, "refused"), (502, "failed")])
+def test_a_review_that_was_not_posted_says_why(github, status, stands):
+    app = make_app(github, PreparedModel())
+    web = _client(app)
+    web.post("/app/reviews/ask", json=PULL)
+    asyncio.run(work(app, github))
+    [task] = asyncio.run(reviews(app))
+    path = f"/repos/{SAMPLE_REPOSITORY}/pulls/{SAMPLE_NUMBER}/reviews"
+    github.fail("POST", path, status=status, body={"message": "Said by GitHub"})
+    asyncio.run(decide(app, task.id, ToolApprovalDecision.APPROVE))
+    for _ in range(2):
+        [shown] = web.get("/app/reviews").json()["reviews"]
+        assert shown["posting"]["status"] == stands and "Said by GitHub" in shown["posting"]["reason"]
+        if stands == "failed":
+            break  # The next look asks again.
+        asyncio.run(app.task_store.create_task(TaskCreate(type=LOOK, restartable=True)))
+        asyncio.run(work(app, github))
+
+
 def test_a_review_github_could_not_be_read_for_is_shown_until_it_was_tried_again(github):
     app = make_app(github, PreparedModel())
     web = _client(app)

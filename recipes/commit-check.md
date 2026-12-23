@@ -5,8 +5,7 @@
 **Ask first**
 
 - Do they have a GitHub App? Only an App can create a check, and it needs *Checks: write*. With a token there is a
-  simpler thing, a commit status (`POST /repos/{repository}/statuses/{commit}`, *Commit statuses: write*). The
-  steps are the same with another call.
+  simpler thing, a commit status, which has no `neutral`: see "With a token" below.
 - Should it ever block a merge? Start with no. The check below is `neutral` when there are problems, which blocks
   nothing. Making it `failure`, and required in the branch's rules, means that a wrong review stops people. Do that
   only once they trust it, and leave them a way around it.
@@ -69,7 +68,7 @@ async def post_check_once(
                     "type": "object",
                     "properties": {
                         "title": {"type": "string", "minLength": 1},
-                        "conclusion": {"enum": ["success", "neutral"]},
+                        "conclusion": {"type": "string", "enum": ["success", "neutral"]},
                     },
                     "required": ["title", "conclusion"],
                     "additionalProperties": False,
@@ -89,7 +88,7 @@ async def post_check_once(
         return ToolResult(content=said, structured={"url": url})
 ```
 
-   Change the tool's `description` to name the check and its `behavior_version` to `"2"`. Reviews that wait at that
+   Change the tool's `description` to name the check and raise its `behavior_version`. Reviews that wait at that
    moment are then asked again, so that nobody approved one thing and gets two.
 4. In `policies/review.py`, add `"check"` to `SHOWN`, so that the person sees it.
 5. In `propose` (`operations/approvals.py`), say it in the title: `Post a review and its check on ...`.
@@ -144,6 +143,70 @@ def test_only_a_whole_review_that_found_nothing_is_green():
     for less in ({"findings": [{}]}, {"gaps": ["a.py (too long for the model)"]}, {"since": "abcdef1234"}):
         assert check(whole | less)["conclusion"] == "neutral"
     assert check(whole | {"gaps": ["a.py (too long for the model)"]})["title"].startswith("Incomplete")
+```
+
+## With a token: a commit status
+
+A status is `success`, `failure`, `pending` or `error`, and nothing in between. So a review with problems, or one that
+didn't cover everything, is either red or has no status. This makes it red. Ask them first: it looks like a failed build,
+and blocks a merge when the branch's rules require it. The token needs *Commit statuses: write*.
+
+Follow the steps above with these differences:
+
+- In step 1, and in the `enum` of step 3, write `"failure"` in place of `"neutral"`, so that the person approves what is
+  posted.
+- In step 2 and step 6, the permission is `statuses`, in place of `checks`. The function is shorter. A status has no
+  `external_id` to look for, and needs none: a repeat only says the same again.
+
+```python
+CHECK = "review"
+
+
+async def post_check_once(
+    github: GitHubClient, repository: str, commit: str, check: dict[str, str], url: str
+) -> None:
+    """The review's result as a status of its commit. A repeat only says the same again."""
+
+    await github.post(
+        f"/repos/{repository}/statuses/{commit}",
+        json={
+            "context": CHECK,
+            "state": check["conclusion"],
+            "description": check["title"],
+            "target_url": url or None,
+        },
+    )
+```
+
+- `FakeGitHub` keeps no statuses that are posted, and a repeat is posted again. So the first test becomes this one, with
+  `from cayu.connectors.github.testing import reply` and without the import of `post_check_once`. In the second test, write
+  `"failure"` in place of `"neutral"`.
+
+```python
+def test_the_status_comes_with_the_approved_review():
+    github = sample_github()
+    app = make_app(github, PreparedModel())
+    statuses = []
+
+    def keep(call, groups):
+        statuses.append((groups[0], call.json()))
+        return reply(201, {})
+
+    github.route("POST", r"statuses/(\w+)", keep)
+
+    async def exercise():
+        async with app:
+            asked = {"repository": SAMPLE_REPOSITORY, "number": SAMPLE_NUMBER}
+            await app.task_store.create_task(TaskCreate(type=ASK, input=asked))
+            await work(app, github)
+            [task] = await reviews(app)
+            assert not statuses
+            await decide(app, task.id, ToolApprovalDecision.APPROVE)
+            return task.input["commit"]
+
+    commit = asyncio.run(exercise())
+    [(on, status)] = statuses
+    assert (on, status["context"], status["state"]) == (commit, "review", "failure")
 ```
 
 ## Check with the real one

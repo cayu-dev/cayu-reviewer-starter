@@ -95,6 +95,7 @@ const postings = defineStatuses<string>({
   denied: { label: "Declined, not posted", tone: "neutral" },
   not_asked: { label: "Can't be proposed yet. A later look tries again", tone: "danger" },
   failed: { label: "Couldn't be posted. The next look asks again", tone: "danger" },
+  refused: { label: "GitHub refused it. Not asked again", tone: "danger" },
   expired: { label: "Not answered in time. The next look asks again", tone: "neutral" },
   closed: { label: "Closed without an answer. The next look asks again", tone: "neutral" },
   outdated: { label: "Asked by an earlier version of the agent. The next look asks again", tone: "neutral" },

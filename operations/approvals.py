@@ -72,6 +72,13 @@ def is_answered(outcome: ToolCallProposalOutcome) -> bool:
     return outcome.status in (ToolCallProposalStatus.COMPLETED, ToolCallProposalStatus.DENIED)
 
 
+def was_refused(outcome: ToolCallProposalOutcome) -> bool:
+    """Whether GitHub said no to the review, and not only for the moment (tools/post_review.py)."""
+
+    said = outcome.result.structured if outcome.result is not None else None
+    return outcome.status is ToolCallProposalStatus.FAILED and bool((said or {}).get("refused"))
+
+
 def is_live(outcome: ToolCallProposalOutcome | None) -> bool:
     """Whether its author has the review, or a person decided or can still decide about it."""
 
@@ -88,12 +95,15 @@ async def withdraw(app: CayuApp, outcome: ToolCallProposalOutcome | None) -> Non
 
 
 async def propose(app: CayuApp, review_id: str, result: dict[str, Any]) -> str | None:
-    """Ask for the review to be posted, unless that was asked and answered, or still waits. A
-    post that failed, or a question that ended without an answer, is asked again. Returns why it
-    couldn't be asked: nobody should approve what can't be done."""
+    """Ask for the review to be posted, unless that was asked and answered, still waits, or was
+    refused by GitHub for good. A post that failed otherwise, or a question that ended without an
+    answer, is asked again. Returns why it couldn't be asked: nobody should approve what can't be
+    done."""
 
     session_id, outcome = await last_proposal(app, review_id)
     if is_live(outcome):
+        return None
+    if outcome is not None and was_refused(outcome):
         return None
     tool = app.get_agent(AGENT.name).tools[PostReview.spec.name].tool
     assert isinstance(tool, PostReview)

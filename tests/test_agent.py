@@ -17,8 +17,8 @@ from cayu.tasks import TaskCreate, TaskQuery
 from configuration.reviewer import repositories
 from domain.review import compose, headline
 from integrations.github import post_review_once
-from operations.approvals import is_answered, is_waiting, last_proposal, was_never_asked
-from operations.review import review_pull
+from operations.approvals import is_answered, is_waiting, last_proposal, was_never_asked, was_refused
+from operations.review import findings_spec, review_pull
 from operations.tasks import queue_review
 from operations.watchers import ASK, LOOK, _from_event, outsiders
 from policies.budgets import build_budget_policy
@@ -375,6 +375,237 @@ def test_a_dead_review_a_later_one_counted_on_is_asked_again(github):
     _run(app, exercise)
 
 
+def _refuse(github, status=422, **said):
+    github.fail("POST", f"/repos/{REPOSITORY}/pulls/1/reviews", status=status, **said)
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "final"),
+    [(422, None, True), (403, None, True), (404, None, True), (401, None, False), (502, None, False),
+     (403, {"retry-after": "3600"}, False), (429, {"retry-after": "3600"}, False)],
+)  # fmt: skip
+def test_a_post_github_refuses_for_good_is_not_asked_again_but_a_person_can_start_over(
+    github, status, headers, final
+):
+    app = make_app(github, model(lambda q: [finding("TWO")]))
+
+    async def exercise():
+        await _look(app, github)
+        github.open_pull(REPOSITORY, 1, BASE, CHANGED, title="Change")
+        await _ask(app, github)
+        [first] = await reviews(app)
+        _refuse(github, status, headers=headers)
+        await decide(app, first.id, ToolApprovalDecision.APPROVE)
+        for _ in range(3):
+            await _look(app, github)
+        _, last = await last_proposal(app, first.id)
+        assert was_refused(last) is final
+        look = await app.task_store.latest_task(TaskQuery(type=LOOK))
+        if not final:
+            assert last.status == "pending_approval" and look.result["waiting"] == [first.id]
+            return
+        assert last.session_id.endswith("-post") and look.result["waiting"] == []
+        assert len(await reviews(app)) == 1  # And no look pays for another review by itself.
+        await _ask(app, github)
+        _, second = await reviews(app)
+        await decide(app, second.id, ToolApprovalDecision.APPROVE)
+
+    _run(app, exercise)
+    assert len(github.posted) == (1 if final else 0)
+
+
+def test_a_full_review_github_interrupts_is_done_at_the_next_look(github):
+    """The one before it was no review of that commit any more, so it must not stand in the way."""
+
+    app = make_app(github, model(lambda q: [finding("TWO")] if "TWO" in q.split("The change:")[-1] else []))
+
+    async def exercise():
+        await _look(app, github)
+        github.open_pull(REPOSITORY, 1, BASE, CHANGED, title="Change")
+        await _ask(app, github)
+        github.push(REPOSITORY, 1, CHANGED | {"other.py": "ALPHA\n"})
+        await _ask(app, github)
+        first, _ = await reviews(app)
+        _refuse(github)
+        await decide(app, first.id, ToolApprovalDecision.APPROVE)
+        github.fail("GET", f"/repos/{REPOSITORY}/pulls/1/files", status=404)
+        await _look(app, github)
+        assert (await reviews(app))[-1].result["read_again"]
+        await _look(app, github)
+        last = (await reviews(app))[-1]
+        assert [found["code"] for found in last.result["review"]["findings"]] == ["TWO"]
+        assert (await last_proposal(app, last.id))[1].status == "pending_approval"
+
+    _run(app, exercise)
+
+
+@pytest.mark.parametrize("newer", ["waits", "had nothing to post", "was posted"])
+def test_what_a_refused_review_found_is_reviewed_again_when_a_newer_one_left_it_out(github, newer):
+    """After a force-push, say, GitHub may refuse the older commit for good."""
+
+    def find(question):
+        change = question.split("The change:")[1]
+        there = [finding("TWO")] if "TWO" in change else []
+        if "ALPHA" in change and newer != "had nothing to post":
+            there.append(finding("ALPHA", path="other.py"))
+        return there
+
+    app = make_app(github, model(find))
+
+    async def exercise():
+        await _look(app, github)
+        github.open_pull(REPOSITORY, 1, BASE, CHANGED, title="Change")
+        await _ask(app, github)
+        github.push(REPOSITORY, 1, CHANGED | {"other.py": "ALPHA\n"})
+        await _ask(app, github)
+        first, second = await reviews(app)
+        assert second.result["review"]["counts_on"] == [first.id]
+        assert "TWO" not in [found["code"] for found in second.result["review"]["findings"]]
+        if newer == "was posted":
+            await decide(app, second.id, ToolApprovalDecision.APPROVE)
+        _refuse(github)
+        await decide(app, first.id, ToolApprovalDecision.APPROVE)
+        await _look(app, github)
+        await _look(app, github)
+        if newer == "was posted":  # A commit gets one review, so the next push's covers it.
+            assert len(await reviews(app)) == 2
+            github.push(REPOSITORY, 1, CHANGED | {"other.py": "ALPHA\n", "last.py": "1\n"})
+            await _ask(app, github)
+        made = await reviews(app)
+        assert len(made) == 3 and made[2].result["review"]["since"] is None
+        look = await app.task_store.latest_task(TaskQuery(type=LOOK))
+        assert first.id not in look.result["waiting"] and second.id not in look.result["waiting"]
+        if newer == "waits":
+            assert (await last_proposal(app, second.id))[1].status == "closed"
+        assert (await last_proposal(app, made[2].id))[1].status == "pending_approval"
+        await decide(app, made[2].id, ToolApprovalDecision.APPROVE)
+
+    _run(app, exercise)
+    codes = [comment["path"] for posted in github.posted for comment in posted["comments"]]
+    # Each is said once.
+    assert sorted(codes) == (["app.py"] if newer == "had nothing to post" else ["app.py", "other.py"])
+
+
+def test_the_review_of_the_commit_it_is_at_counts_also_after_a_push_was_taken_back(github):
+    app = make_app(github, model(lambda q: [finding("TWO")] if "TWO" in q.split("The change:")[1] else []))
+    second = CHANGED | {"other.py": "ALPHA\n"}
+
+    async def exercise():
+        await _look(app, github)
+        github.open_pull(REPOSITORY, 1, BASE, CHANGED, title="Change")
+        await _ask(app, github)
+        github.push(REPOSITORY, 1, second)
+        await _ask(app, github)
+        github.push(REPOSITORY, 1, second | {"last.py": "1\n"})
+        await _ask(app, github)
+        first, middle, _ = await reviews(app)
+        # Someone takes the last push back, and only then GitHub refuses the first review.
+        assert github.push(REPOSITORY, 1, second) == middle.input["commit"]
+        _refuse(github)
+        await decide(app, first.id, ToolApprovalDecision.APPROVE)
+        await _look(app, github)
+        again = (await reviews(app))[-1]
+        assert again.input["commit"] == middle.input["commit"] and again.id != middle.id
+        assert [found["code"] for found in again.result["review"]["findings"]] == ["TWO"]
+        await _look(app, github)
+        assert len(await reviews(app)) == 4
+
+    _run(app, exercise)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # Two attempts at one commit: the first was refused, and a person started the second.
+        "1 refused, again, 2 posted, push",
+        "1 refused, again, 2 failed, push",
+        # A newer commit's review left out what the first found, since that one waited.
+        "push, 1 failed, push",
+        "push, 2 posted, 1 refused, look, push",
+        "push, 2 posted, 1 failed, look, 1 refused, look, push",
+        # The third goes on from the second, and so from the first.
+        "push, push, 1 refused, look",
+        "push, 1 failed, look, push, 1 refused, look",
+        "push, 1 failed, push, look, 1 refused if asked again, look",
+        "push, 2 refused, 1 failed, push, look",
+        # As an earlier version of the agent saved it, or asked.
+        "push, outdated, look, push",
+        # A person said no: that is an answer.
+        "push, 1 declined, push",
+    ],
+)
+def test_whatever_becomes_of_each_review_every_problem_is_said_once(github, monkeypatch, steps):
+    """And no review is paid for again and again. Each push brings one problem, in a file of its own."""
+
+    apps = [make_app(github, model(lambda q: [
+        finding(f"WRONG{n}", path=f"{n}.py") for n in range(1, 9) if f"+ WRONG{n}" in q.split("The change:")[-1]
+    ]))]  # fmt: skip
+    files = dict(BASE)
+
+    async def push():
+        number = len(files)
+        files[f"{number - 1}.py"] = f"WRONG{number - 1}\n"
+        if number == 2:
+            github.open_pull(REPOSITORY, 1, BASE, files, title="Change")
+        else:
+            github.push(REPOSITORY, 1, files)
+        event = {"repository": REPOSITORY, "number": 1, "event": True}
+        await apps[-1].task_store.create_task(TaskCreate(type=ASK, input=event))
+        await work(apps[-1], github)
+
+    async def answer(which, how, *if_asked):
+        task = (await reviews(apps[-1]))[int(which) - 1]
+        _, waiting = await last_proposal(apps[-1], task.id)
+        if if_asked and waiting.status != "pending_approval":
+            return
+        assert waiting.status == "pending_approval"
+        if how in ("refused", "failed"):
+            _refuse(github, 422 if how == "refused" else 502)
+        decision = ToolApprovalDecision.DENY if how == "declined" else ToolApprovalDecision.APPROVE
+        await decide(apps[-1], task.id, decision)
+
+    async def approve_all():
+        for number, task in enumerate(await reviews(apps[-1]), 1):
+            _, waiting = await last_proposal(apps[-1], task.id)
+            if waiting and waiting.status == "pending_approval":
+                await answer(number, "posted")
+
+    async def exercise():
+        await _look(apps[-1], github)
+        await push()
+        for step in steps.split(", "):
+            if step == "push":
+                await push()
+            elif step == "look":
+                await _look(apps[-1], github)
+            elif step == "again":
+                await _ask(apps[-1], github)
+            elif step == "outdated":
+                _new_version(monkeypatch)
+                apps.append(make_app(github, apps[0].get_provider("scripted"), apps[-1]))
+            else:
+                await answer(*step.split())
+        for _ in range(2):
+            await _look(apps[-1], github)
+            await approve_all()
+            await push()
+        await _look(apps[-1], github)
+        await approve_all()
+        made = await reviews(apps[-1])
+        # Nothing holds on to what went wrong: the last review only read what its push brought.
+        assert made[-1].result["review"]["since"] == made[-2].input["commit"]
+        for _ in range(2):
+            await _look(apps[-1], github)
+        assert len(await reviews(apps[-1])) == len(made)
+        look = await apps[-1].task_store.latest_task(TaskQuery(type=LOOK))
+        assert look.result["waiting"] == []
+
+    _run(apps[0], exercise)
+    said = [comment["path"] for posted in github.posted for comment in posted["comments"]]
+    declined = {"1.py"} if "declined" in steps else set()
+    assert sorted(said) == sorted({f"{number}.py" for number in range(1, len(files) - 1)} - declined)
+
+
 def test_a_look_without_github_forgets_nothing(github):
     app = make_app(github, model(lambda q: [finding("TWO")]))
 
@@ -673,6 +904,17 @@ def test_a_change_too_long_for_the_model_is_split_by_file(github):
 
     review = _run(app, exercise)
     assert [found["code"] for found in review["findings"]] == ["TWO"] and review["gaps"] == []
+
+
+def test_every_part_of_an_answer_and_of_a_post_names_its_type():
+    def untyped(schema):
+        if isinstance(schema, dict):
+            parts = [schema] if "enum" in schema and "type" not in schema else []
+            return parts + [one for part in schema.values() for one in untyped(part)]
+        return []
+
+    for schema in (findings_spec().json_schema, PostReview.spec.input_schema):
+        assert "enum" in str(schema) and untyped(schema) == []
 
 
 def test_an_event_only_names_a_configured_pull_request(github):

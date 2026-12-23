@@ -21,7 +21,13 @@ from configuration.reviewer import (
 )
 from domain.review import saved_review
 from integrations.github import connect
-from operations.approvals import is_live, last_proposal, was_never_asked, why_not_asked
+from operations.approvals import (
+    is_live,
+    last_proposal,
+    was_never_asked,
+    was_refused,
+    why_not_asked,
+)
 from operations.review import model_problem
 from operations.tasks import REVIEW, is_current
 from operations.watchers import ASK, LOOK, asked_for, last_look, outsiders
@@ -128,7 +134,8 @@ async def _shown(app: CayuApp, task: Task, looked: Task | None) -> dict[str, Any
         _, outcome = await last_proposal(app, task.id)
         posting = await _posting(app, outcome, result["not_asked"])
         since = looked and task.completed_at and looked.created_at > task.completed_at
-        if since and not is_live(outcome) and task.id not in (looked.result or {}).get("waiting", ()):
+        moved_on = not is_live(outcome) and posting["status"] != "refused"
+        if since and moved_on and task.id not in (looked.result or {}).get("waiting", ()):
             posting["status"] = "let_go"
     return {
         **{name: task.input[name] for name in ("repository", "number", "commit")},
@@ -148,12 +155,16 @@ async def _posting(
         return {"status": "not_asked", "reason": await why_not_asked(app, outcome), "url": None}
     posted = outcome.result.structured if outcome.result is not None else None
     url = None if is_sample() else (posted or {}).get("url")
-    status = outcome.status.value
+    status, reason = outcome.status.value, outcome.reason
+    if status == "failed" and reason is None and outcome.result is not None:
+        reason = outcome.result.content
     if not is_live(outcome) and outcome.approval_refusal:
         status = "outdated"
+    elif was_refused(outcome):
+        status = "refused"
     elif outcome.abandoned and status == "unsettled":
         status = "lost"
-    return {"status": status, "reason": outcome.reason, "url": url}
+    return {"status": status, "reason": reason, "url": url}
 
 
 def _error(task: Task) -> str:

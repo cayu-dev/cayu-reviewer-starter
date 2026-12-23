@@ -6,11 +6,25 @@ from typing import Any
 
 from cayu import Tool, ToolEffect, ToolResult, ToolSpec
 from cayu.connections import ConnectionClient
-from cayu.connectors.github import GitHubClient, GitHubError
+from cayu.connectors.github import GitHubClient, GitHubError, GitHubRateLimited, GitHubUnavailable
 from cayu.runtime import ExecutionProfileBehaviorIdentity
 
 from configuration.reviewer import configured_repository
 from integrations.github import NOT_CONNECTED, connect, post_review_once
+
+
+def _is_final(error: Exception) -> bool:
+    """Whether to stop asking: GitHub, or the connection, answered the post itself with a no. A rate
+    limit, a failing server and a rejected token (401) say nothing about the review. It can be wrong,
+    as when a permission is given later, so the page shows the reason and a person can start over."""
+
+    return (
+        isinstance(error, GitHubError)
+        and error.method == "POST"
+        and error.status != 401
+        and not error.ambiguous
+        and not isinstance(error, (GitHubRateLimited, GitHubUnavailable))
+    )
 
 
 class PostReview(Tool):
@@ -32,7 +46,7 @@ class PostReview(Tool):
                         "type": "object",
                         "properties": {
                             "path": {"type": "string", "minLength": 1},
-                            "side": {"enum": ["LEFT", "RIGHT"]},
+                            "side": {"type": "string", "enum": ["LEFT", "RIGHT"]},
                             "line": {"type": "integer", "minimum": 1},
                             "body": {"type": "string", "minLength": 1},
                         },
@@ -45,7 +59,7 @@ class PostReview(Tool):
             "additionalProperties": False,
         },
         execution_profile_identity=ExecutionProfileBehaviorIdentity(
-            name="reviewer.post_review", behavior_version="1", implementation_version="1"
+            name="reviewer.post_review", behavior_version="2", implementation_version="1"
         ),
         # One line with a link; Cayu reserves at least this much for any tool.
         max_terminal_payload_bytes=65536,
@@ -76,5 +90,6 @@ class PostReview(Tool):
         try:
             url = await post_review_once(GitHubClient(client), **args)
         except (GitHubError, ValueError) as error:
-            return ToolResult(content=f"The review wasn't posted: {error}", is_error=True)
+            refused = {"refused": True} if _is_final(error) else None
+            return ToolResult(content=f"The review wasn't posted: {error}", structured=refused, is_error=True)
         return ToolResult(content=f"Posted {url}", structured={"url": url})

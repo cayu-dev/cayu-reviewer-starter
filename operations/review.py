@@ -5,6 +5,7 @@ database of its own."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from collections.abc import Sequence
 from dataclasses import replace
@@ -49,7 +50,7 @@ def _object(**properties: Any) -> dict[str, Any]:
 
 def findings_spec() -> StructuredOutputSpec:
     text = dict.fromkeys(FINDING, _TEXT)
-    finding = _object(kind={"enum": list(KINDS)}, **text)
+    finding = _object(kind={"type": "string", "enum": list(KINDS)}, **text)
     return StructuredOutputSpec(
         name="findings", json_schema=_object(findings={"type": "array", "items": finding})
     )
@@ -128,7 +129,8 @@ async def _review(
 ) -> tuple[dict[str, Any] | None, str | None]:
     files, gaps = listed
     earlier = await _earlier(app, github, pull)
-    last = next(iter(earlier.values()), None)
+    # One that left out the findings of a review not among these covers less than it says.
+    last = next((old for old in earlier.values() if earlier.keys() >= set(old["counts_on"])), None)
     seen: dict[str, str] = last["files"] if last else {}
     fresh = []
     for file in files:
@@ -139,7 +141,8 @@ async def _review(
         if last and file.path in seen and file.hunks:
             before = await read_text(github, pull.repository, file.path, last["commit"])
             now = await read_text(github, pull.repository, file.path, pull.head_sha)
-            file = changed_since(file, before, now)
+            # Beside the worker, which must keep saying that it is alive however long the file is.
+            file = await asyncio.to_thread(changed_since, file, before, now)
         if file.hunks:
             fresh.append(file)
     review: dict[str, Any] = {

@@ -8,9 +8,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cayu import CayuApp
+from cayu.approvals import ToolCallProposalStatus
 from cayu.connections import ConnectionClient
 from cayu.connectors.github import GitHubClient, GitHubError
 from cayu.server.cloud_webhooks import CloudWebhookDelivery
+from cayu.sessions import SessionStatusConflict
 from cayu.tasks import Task, TaskCreate, TaskQuery, TaskStatus, TaskTypeSpec
 
 from configuration.reviewer import (
@@ -29,10 +31,11 @@ from operations.approvals import (
     propose,
     was_budget_spent,
     was_never_asked,
+    was_refused,
     withdraw,
 )
 from operations.review import model_problem
-from operations.tasks import REVIEW, earlier_reviews, has_review, is_current, queue_review
+from operations.tasks import REVIEW, earlier_reviews, has_review, is_current, queue_review, was_replaced
 
 LOOK = "reviewer-look"
 ASK = "reviewer-ask"
@@ -149,7 +152,8 @@ async def _follow_up(
     without an answer, is proposed again while it is still about its pull request's newest commit.
     After a push, the review of the new commit covers its changes again instead, unless that
     review was made while this one could still be answered, and so left its findings out. Once the budget
-    stops a question, one more is tried when the budget or the day changes, not on every look."""
+    stops a question, one more is tried when the budget or the day changes, not on every look. One GitHub
+    refused is never asked again."""
 
     waiting = list((last.result or {}).get("waiting", ())) if last else []
     query = TaskQuery(type=REVIEW, status=TaskStatus.COMPLETED)
@@ -185,23 +189,31 @@ async def _follow_up(
                 task is None
                 or saved_review(task.result) is None
                 or configured_repository(task.input["repository"]) is None
+                or await was_replaced(app, task)
             ):
                 await withdraw(app, outcome)
                 continue
             repository, number, commit = (task.input[name] for name in ("repository", "number", "commit"))
             try:
                 pull = await github.get(f"/repos/{repository}/pulls/{number}")
-                if pull["state"] != "open" or (
-                    pull["head"]["sha"] != commit
-                    and not any(
-                        review_id in later["counts_on"]
-                        for later in (await earlier_reviews(app, repository, number)).values()
-                    )
-                ):
+                # What an older review found is only missing when the newest one left it out. That is the head's,
+                # if it has one: a push may have been taken back.
+                made = await earlier_reviews(app, repository, number)
+                heads = (item for item in made.items() if item[1]["commit"] == pull["head"]["sha"])
+                newest = next(heads, next(iter(made.items()), None))
+                left_out = newest is not None and review_id in newest[1]["counts_on"]
+                refused = outcome is not None and was_refused(outcome)
+                if pull["state"] != "open" or not (left_out or (pull["head"]["sha"] == commit and not refused)):
                     await withdraw(app, outcome)
                     continue
                 if pull.get("draft"):
                     still.append(review_id)
+                    continue
+                if refused:
+                    # Until the newest commit has a review, that one will cover it.
+                    reviewed = newest is not None and newest[1]["commit"] == pull["head"]["sha"]
+                    if newest and reviewed and not await _start_over(app, newest[0], found):
+                        still.append(review_id)
                     continue
                 problem = await propose(app, review_id, task.result or {})
             except GitHubError as error:
@@ -217,6 +229,30 @@ async def _follow_up(
     if found["stopped"]:
         found["gaps"].append(f"Reviews wait to be proposed: {found['stopped']['why']}")
     return still
+
+
+async def _start_over(app: CayuApp, review_id: str, found: dict[str, Any]) -> bool:
+    """Review all of a commit again, in place of `review_id`, which left out what GitHub refused in an
+    older review. If it still waits, it is taken back first. If it was posted or declined, its commit gets
+    no other, and the next push's review covers what is missing. False: try again later."""
+
+    _, outcome = await last_proposal(app, review_id)
+    if outcome and is_answered(outcome):
+        return True
+    if outcome and outcome.status is ToolCallProposalStatus.PENDING_APPROVAL:
+        why = "GitHub refused an older review that this one goes on from, so all of the commit is reviewed again."
+        try:
+            await app.close_session(outcome.session_id, reason=why, waiting_on=outcome.approval_id)
+        except SessionStatusConflict:
+            return False  # Someone answered just now.
+    elif outcome and is_waiting(outcome):
+        return False  # It is being posted.
+    task = await app.task_store.load_task(review_id)
+    assert task is not None
+    repository, number, commit = (task.input[name] for name in ("repository", "number", "commit"))
+    if queued := await queue_review(app, repository, number, commit, instead_of=review_id):
+        found["queued"].append(queued)
+    return True
 
 
 def asked_for(request: dict[str, Any]) -> TaskCreate:

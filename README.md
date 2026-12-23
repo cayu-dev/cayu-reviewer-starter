@@ -69,7 +69,8 @@ different settings, what the worker asks can't be approved.
 1. **Repositories.** `REVIEWER_REPOSITORIES`, such as `example/app,example/api`. It reads and writes in no other.
 2. **A model.** `CAYU_PROVIDER` and that provider's key.
 3. **GitHub.** `GITHUB_TOKEN`, a fine-grained token for only those repositories, with *Contents: read* and *Pull
-   requests: read and write*. Reviews carry its owner's name, or that of a GitHub App if you use one.
+   requests: read and write*. Reviews carry its owner's name, or that of a GitHub App if you use one. Keep an App's key
+   file in `data/`, which Git ignores.
 
 <!-- new-user-test: skip runs until it is stopped, and needs accounts -->
 ```bash
@@ -87,6 +88,10 @@ the model calls once a month's have cost that much. Finished reviews are put to 
 request that came up meanwhile isn't: its review failed, and you ask for it on the page. Unset, there is no limit.
 In a public repository, set a budget and `MEMBERS_ONLY = True` in `configuration/reviewer.py`. What people from outside
 open is then listed on the page, and costs nothing until you start its review.
+
+A budget only works with a model whose price Cayu knows. It knows none of OpenRouter's: with a budget and
+`CAYU_PROVIDER=openrouter`, nothing is reviewed, and the page says why. Leave the budget out there, and limit the key at
+OpenRouter.
 
 ## What it can and can't do
 

@@ -45,7 +45,7 @@ comments show what a good review looks like there.
 | Whose name should be on the comments? | A token posts as the person who made it | `GITHUB_TOKEN`, or a GitHub App for a name of its own |
 | How soon after a push? | Every 15 minutes is the default, and at once is possible on Cayu Cloud | `SCHEDULE` and `TIMEZONE` in `configuration/reviewer.py` |
 | Where will it run? | It needs a page people can open and a worker that keeps running | Cayu Cloud, or a machine of theirs; then `cayu-cloud.toml` can go |
-| What may it cost a month? | Unset, there is no limit | `REVIEWER_MONTHLY_BUDGET_USD` in `.env`, and in `[env]` of `cayu-cloud.toml`. Not a default in the code: the prepared answers have no price, so every test would be stopped |
+| What may it cost a month? | Unset, there is no limit. With OpenRouter a budget stops every review, since Cayu knows no price for its models | `REVIEWER_MONTHLY_BUDGET_USD` in `.env`, and in `[env]` of `cayu-cloud.toml`. Not a default in the code: the prepared answers have no price, so every test would be stopped |
 
 When they don't know, propose an answer from what you read, say it is a guess, and go on. Write it down as something
 to look at again after ten real reviews. Don't stop for it.
@@ -169,11 +169,19 @@ then waits on the page like an outsider. Nothing is lost.
 - **An unanswered question is asked again, an answered one never.** Only `completed` and `denied` are answers.
   `pending_approval` and `unsettled` still wait, unless Cayu says it is `abandoned` or gives an `approval_refusal`, as
   it does once the tool has changed. The hidden marker in `post_review_once` makes asking again safe.
+- **A review GitHub refused for good isn't asked again.** `_is_final` in `tools/post_review.py` tells that from a rate
+  limit or a failing server, and the page shows the reason. A person can start another review of the commit. If the newest
+  commit's review left its findings out, that commit is reviewed again in full (`_start_over` in
+  `operations/watchers.py`). If that one was already answered, the next push's review covers them.
+- **A review only goes on from one whose `counts_on` all still stand:** nothing to post, waiting, posted or declined
+  (`_earlier` in `operations/review.py`). Otherwise it reads those changes again, so a finding nobody got isn't lost.
+- **Only the newest review of a commit speaks for it** (`operations/tasks.py`). The marker on GitHub names the commit, and
+  can't tell two attempts apart.
 - **`unsettled` without an `approval_id` means nobody was asked:** a spent budget stops the question too. It is tried
   again when the budget or the day changes. The zero price in `policies/budgets.py` keeps an unspent budget from doing
   the same.
-- **A review that came to nothing isn't asked again after a push:** the next one covers its changes. If a later review
-  already left its findings out (`counts_on`), it is asked again.
+- **A review that came to nothing isn't asked again after a push:** the next one covers its changes. If the newest review
+  left its findings out (`counts_on`), it is asked again.
 - **A look where nothing changed costs one request for each repository and no model call.** It runs all day.
 - **A change to a tool that people approve raises its `behavior_version`** (`tools/post_review.py`). Otherwise someone
   approves one thing and gets another. No test may name the current one.
