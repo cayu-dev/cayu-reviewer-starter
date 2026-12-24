@@ -1,7 +1,7 @@
 schema_version = 2
 application = "cayu-reviewer-starter"
 name = "Reviewer"
-version = "0.1.1"
+version = "0.1.2"
 entrypoint = "cayu serve --deployment-kind cloud --host 0.0.0.0 --port 8000"
 capabilities = ["model.generate"]
 cpu_millis = 1000

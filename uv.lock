@@ -49,7 +49,7 @@ wheels = [
 
 [[package]]
 name = "cayu"
-version = "0.32.0"
+version = "0.33.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -62,9 +62,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/df/82/5849fb70b3cdb51151a00a2650d8d90a6211b23786caebf6e48787d29471/cayu-0.32.0.tar.gz", hash = "sha256:b5ec367b3e9e3cf465209a3c0b736a5610b369b4662bb06933cf9386bde95686", size = 15285724, upload-time = "2026-12-23T01:17:05.488Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/78/4e/b9b8022bcdf0bb856ef3abeb2f0c1b1bfe0accbe47aab60394c51deb64f7/cayu-0.33.0.tar.gz", hash = "sha256:81a97d030e2ebc4ddb7ae55774b997953d012f9d1e52355fc51f7bf7db3dbf5a", size = 15430633, upload-time = "2026-12-23T22:27:32.275Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9d/19/caf06f4737c15ab2b30e913824d693fc3b51a2f03ab287d2f4c9d7b7e078/cayu-0.32.0-py3-none-any.whl", hash = "sha256:d8088aa24671cd7744a0b5f8df2be9951b8bef7cc4ff3e2fa3653e3883c8f7d0", size = 16768810, upload-time = "2026-12-23T01:17:02.952Z" },
+    { url = "https://files.pythonhosted.org/packages/07/7e/a7107b055f1b04d3264793e6e77b0682808f67c827968cc94479216953d1/cayu-0.33.0-py3-none-any.whl", hash = "sha256:fa759b7ab9aba4efc1217feaefd49c688ea45de281bd3aac1faafbae5382b261", size = 16928874, upload-time = "2026-12-23T22:27:29.368Z" },
 ]
 
 [package.optional-dependencies]
@@ -89,7 +89,7 @@ server = [
 
 [[package]]
 name = "cayu-reviewer-starter"
-version = "0.1.1"
+version = "0.1.2"
 source = { virtual = "." }
 dependencies = [
     { name = "cayu", extra = ["otel", "postgres", "server"] },
@@ -101,7 +101,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "cayu", extras = ["otel", "postgres", "server"], specifier = "==0.32.0" }]
+requires-dist = [{ name = "cayu", extras = ["otel", "postgres", "server"], specifier = "==0.33.0" }]
 provides-extras = ["dev"]
 
 [package.metadata.requires-dev]
